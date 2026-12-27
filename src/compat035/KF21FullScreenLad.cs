@@ -1164,10 +1164,11 @@ namespace KF21Compat035
             aoaRt.anchorMin = aoaRt.anchorMax = aoaRt.pivot = new Vector2(0.5f, 0.5f);
             aoaRt.anchoredPosition = new Vector2(-112f, +6f);
             aoaRt.sizeDelta = new Vector2(28f, 76f);
+            // Carrier / Approach 3-State AoA Indexer (Navy/Fighter standard: Top v = SLOW/high AoA, Mid O = ON-SPEED, Bot ^ = FAST/low AoA)
             _holoAoaRoot = aoaGo;
-            _holoAoaFast = CreateText(aoaRt, "AoaF", new Vector2(0f, +24f), new Vector2(26f, 22f), font, 18f, ColAmber,   TextAlignmentOptions.Center, "v");
+            _holoAoaSlow = CreateText(aoaRt, "AoaS", new Vector2(0f, +24f), new Vector2(26f, 22f), font, 18f, ColRed,     TextAlignmentOptions.Center, "v");
             _holoAoaOn   = CreateText(aoaRt, "AoaO", new Vector2(0f,   0f), new Vector2(26f, 22f), font, 18f, ColEmerald, TextAlignmentOptions.Center, "O");
-            _holoAoaSlow = CreateText(aoaRt, "AoaS", new Vector2(0f, -24f), new Vector2(26f, 22f), font, 18f, ColRed,     TextAlignmentOptions.Center, "^");
+            _holoAoaFast = CreateText(aoaRt, "AoaF", new Vector2(0f, -24f), new Vector2(26f, 22f), font, 18f, ColAmber,   TextAlignmentOptions.Center, "^");
             _holoAoaRoot.SetActive(false);
 
             // 4. RIGHT FLIGHT DATA COLUMN (x = +126..+214, strictly inside glass!): ALT Box + RALT/VSI/THR/GEAR + CMDS!
@@ -1992,7 +1993,7 @@ namespace KF21Compat035
             try { mslWarn = (_missileWarning != null && _missileWarning.IsWarning()); } catch { }
 
             // 1. LAD & ISFD Cracked-OLED, Glitch Tear Bar, Emergency Banner & Brownout Veil
-            bool anyFault = (crit > 0.35f || stall > 0.45f || _pullUpActive || brownout || _aircraft.disabled);
+            bool anyFault = (crit > 0.52f || stall > 0.48f || _pullUpActive || brownout || _aircraft.disabled);
             if (_ladFaultRoot != null && _ladFaultRoot.activeSelf != anyFault)
                 _ladFaultRoot.SetActive(anyFault);
 
@@ -2000,17 +2001,17 @@ namespace KF21Compat035
             {
                 if (_ladCrackImg != null)
                 {
-                    float ca = Mathf.Clamp01((crit - 0.38f) / 0.52f) * 0.72f;
+                    float ca = Mathf.Clamp01((crit - 0.54f) / 0.42f) * 0.72f;
                     _ladCrackImg.color = new Color(0.85f, 0.96f, 0.92f, ca);
                 }
                 if (_isfdCrackImg != null)
                 {
-                    float ica = Mathf.Clamp01((crit - 0.45f) / 0.50f) * 0.60f;
+                    float ica = Mathf.Clamp01((crit - 0.58f) / 0.40f) * 0.60f;
                     _isfdCrackImg.color = new Color(0.85f, 0.96f, 0.92f, ica);
                 }
                 if (_ladTearBar != null)
                 {
-                    bool showTear = crit > 0.45f && ((Time.unscaledTime * 11f) % 1f) < (crit * 0.55f);
+                    bool showTear = crit > 0.58f && ((Time.unscaledTime * 11f) % 1f) < ((crit - 0.35f) * 0.65f);
                     _ladTearBar.gameObject.SetActive(showTear);
                     if (showTear)
                     {
@@ -2025,7 +2026,7 @@ namespace KF21Compat035
                 if (_ladWarnBox != null && _ladWarnTxt != null)
                 {
                     bool flash = (Time.unscaledTime % 0.36f) < 0.22f;
-                    if (_aircraft.disabled || crit > 0.68f)
+                    if (_aircraft.disabled || crit > 0.78f)
                     {
                         _ladWarnBox.SetActive(flash);
                         _ladWarnTxt.text = "FLCS FAIL  //  EJECT  EJECT";
@@ -2062,12 +2063,12 @@ namespace KF21Compat035
             // 2. Plan B Wide-Angle Holographic HUD Glass Combiner (512x384 Pure-Black Additive!)
             if (_holoRootRt == null) return;
 
-            // Subtle hologram jitter under heavy combat damage (snaps back cleanly when healthy!)
+            // Subtle hologram jitter under severe combat damage (snaps back cleanly when healthy!)
             float baseHx = (HoloX + HoloW * 0.5f) - ScreenW * 0.5f;
             float baseHy = (HoloY + HoloH * 0.5f) - AtlasH * 0.5f;
-            if (crit > 0.45f)
+            if (crit > 0.62f)
             {
-                float j = (crit - 0.45f) * 6f;
+                float j = (crit - 0.62f) * 6f;
                 _holoRootRt.anchoredPosition = new Vector2(
                     baseHx + Mathf.Sin(Time.unscaledTime * 71f) * j,
                     baseHy + Mathf.Cos(Time.unscaledTime * 59f) * j);
@@ -2077,20 +2078,25 @@ namespace KF21Compat035
                 _holoRootRt.anchoredPosition = new Vector2(baseHx, baseHy);
             }
 
-            // Carrier / Approach 3-State AoA Indexer (active ONLY when gear down or landingMode!)
+            // Carrier / Approach 3-State AoA Indexer:
+            //   - Weight-On-Wheels cutoff: strictly OFF on deck/runway (radarAlt <= 3.5m or speed <= 32 m/s)!
+            //   - Authentic Navy/Fighter direction: Top 'v' = SLOW / High AoA (push nose down), Mid 'O' = ON-SPEED (6..10 deg), Bot '^' = FAST / Low AoA (pull nose up)!
+            //   - Transparent (alpha=0) when unlit so zero dark ink-blot artifacts ever appear over bright sky!
             if (_holoAoaRoot != null)
             {
-                bool showAoa = (_animSync != null && _animSync.GearRetractT < 0.5f)
-                            || (CombatHUD.i != null && CombatHUD.i.landingMode);
+                bool airborneApproach = (_aircraft.radarAlt > 3.5f && _aircraft.speed > 32f);
+                bool showAoa = airborneApproach && ((_animSync != null && _animSync.GearRetractT < 0.5f)
+                            || (CombatHUD.i != null && CombatHUD.i.landingMode));
                 if (_holoAoaRoot.activeSelf != showAoa) _holoAoaRoot.SetActive(showAoa);
                 if (showAoa)
                 {
-                    bool fast = aoa < 6.5f;
-                    bool slow = aoa > 10.5f;
-                    bool onSpd = !fast && !slow;
-                    _holoAoaFast.color = fast  ? ColAmber   : new Color(0.18f, 0.12f, 0.03f, 1f);
-                    _holoAoaOn.color   = onSpd ? ColEmerald : new Color(0.03f, 0.16f, 0.08f, 1f);
-                    _holoAoaSlow.color = slow  ? ColRed     : new Color(0.18f, 0.04f, 0.04f, 1f);
+                    bool slow  = aoa > 9.5f;                  // Too slow / high AoA -> Top 'v'
+                    bool onSpd = aoa >= 5.5f && aoa <= 10.8f; // On-speed band (with smooth overlap) -> Mid 'O'
+                    bool fast  = aoa < 6.5f;                  // Too fast / low AoA -> Bot '^'
+                    Color off = new Color(0f, 0f, 0f, 0f);
+                    _holoAoaSlow.color = slow  ? ColRed     : off;
+                    _holoAoaOn.color   = onSpd ? ColEmerald : off;
+                    _holoAoaFast.color = fast  ? ColAmber   : off;
                 }
             }
 

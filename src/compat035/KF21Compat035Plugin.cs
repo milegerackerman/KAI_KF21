@@ -889,6 +889,17 @@ namespace KF21Compat035
                     Log.LogInfo($"[KF21Hardpoints] Verified {wm.hardpointSets.Length} sets, {hpIdx} hardpoints (repaired {fixedParts} UnitPart links).");
             }
 
+            // 6b. Lock KF21_CockpitViewPoint onto root Aircraft transform while intact!
+            //     ALL intact 3D cockpit meshes (KF21_Cockpit_Static, HUD glass, LAD, seat) live under KF21_Visual (root RB),
+            //     whereas KF21_CockpitViewPoint was parented to the separate nose-gear-bearing 'cockpit' sub-RB.
+            //     Under heavy Set 2/3 ordnance (KH-38/BrahMos/GBU), root RB sags while nose-gear 'cockpit' RB pushes UP across
+            //     the FixedJoint, visibly lifting the camera inside the cockpit! Reparenting onto kfRoot locks eye-to-HUD at 0.000mm!
+            //     (KF21DamageModelSync also maps KF21_CockpitViewPoint -> "cockpit" so breakup/detachment stays synced!)
+            if (kfAc.cockpitViewPoint != null && kfAc.cockpitViewPoint.parent != kfRoot.transform)
+            {
+                kfAc.cockpitViewPoint.SetParent(kfRoot.transform, true);
+            }
+
             kfAc.RCS = 0.08f;
         }
 
@@ -4617,6 +4628,7 @@ namespace KF21Compat035
             ("KF21_Chassis_Cockpit",        "cockpit"),
             ("KF21_Cockpit_Trim",           "cockpit"),
             ("KF21_Cockpit_Static",         "cockpit"),
+            ("KF21_CockpitViewPoint",       "cockpit"),
             ("KF21_CanopyHinge_Pivot",      "cockpit"),
             ("Cockpit_HUD_Glass",           "cockpit"),
             ("Cockpit_LAD_FullScreen",      "cockpit"),

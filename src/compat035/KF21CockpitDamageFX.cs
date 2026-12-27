@@ -522,18 +522,19 @@ namespace KF21Compat035
             bool isPlayer = (CombatHUD.i == null || CombatHUD.i.aircraft == null || CombatHUD.i.aircraft == _ac);
             bool inCockpit = isPlayer && (CameraStateManager.cameraMode == CameraMode.cockpit);
 
-            // 1. Compute Canopy Glass Damage (0..1) from BOTH native Canopy.GlassDamage & cockpit UnitPart HP!
+            // 1. Compute Canopy Glass Damage (0..1) from BOTH native Canopy.GlassDamage & severe cockpit UnitPart hits!
+            //    Ignore minor carrier-touchdown / hard-landing scratches above 65 HP so heavy landings NEVER crack glass!
             float gDmg = 0f;
             try { if (_canopy != null) gDmg = Mathf.Max(gDmg, _canopy.GlassDamage); } catch { }
-            if (_cockpitPart != null)
+            if (_cockpitPart != null && _cockpitPart.hitPoints < 68f)
             {
-                float ckpLoss = 1f - Mathf.Clamp01(_cockpitPart.hitPoints / 100f);
-                gDmg = Mathf.Max(gDmg, ckpLoss * 1.15f);
+                float ckpGlass = Mathf.InverseLerp(68f, 0f, _cockpitPart.hitPoints);
+                gDmg = Mathf.Max(gDmg, ckpGlass);
             }
-            if (_ac.disabled) gDmg = Mathf.Max(gDmg, 0.85f);
+            if (_ac.disabled) gDmg = Mathf.Max(gDmg, 0.86f);
             GlassDamage01 = Mathf.Clamp01(gDmg);
 
-            int targetStage = GlassDamage01 >= 0.76f ? 3 : (GlassDamage01 >= 0.42f ? 2 : (GlassDamage01 >= 0.12f ? 1 : 0));
+            int targetStage = GlassDamage01 >= 0.82f ? 3 : (GlassDamage01 >= 0.58f ? 2 : (GlassDamage01 >= 0.32f ? 1 : 0));
             if (targetStage > _currentGlassStage)
             {
                 _currentGlassStage = targetStage;
@@ -586,25 +587,16 @@ namespace KF21Compat035
                 spinRate = Mathf.Abs(angVel.y) + Mathf.Abs(angVel.z) * 0.45f;
             }
             CurrentAoADeg = aoaDeg;
-            bool airborne = (_ac.radarAlt > 4.5f) && spd > 28f;
-            float aoaStall = airborne ? Mathf.InverseLerp(23f, 38f, Mathf.Abs(aoaDeg)) : 0f;
-            float spinSev  = airborne ? Mathf.InverseLerp(1.35f, 2.80f, spinRate) : 0f;
+            // Require genuine altitude (>18m AGL) so carrier deck flare/touchdown NEVER triggers false stall/spin glitches!
+            bool airborne = (_ac.radarAlt > 18f) && spd > 32f;
+            float aoaStall = airborne ? Mathf.InverseLerp(24f, 38f, Mathf.Abs(aoaDeg)) : 0f;
+            float spinSev  = airborne ? Mathf.InverseLerp(1.50f, 2.90f, spinRate) : 0f;
             IsSpinning = (spinSev > 0.45f);
             StallSeverity = Mathf.Clamp01(Mathf.Max(aoaStall, spinSev));
 
             // 3. Compute Critical Airframe Damage Severity + Asymmetric Wing-Loss Bias!
-            int broken = _dmgSync != null ? _dmgSync.BrokenPartCount : 0;
-            int engFail = 0;
-            if (_turbojets != null)
-            {
-                for (int i = 0; i < _turbojets.Length; i++)
-                    if (_turbojets[i] != null && !_turbojets[i].enabled) engFail++;
-            }
-            float ckpDmg = _cockpitPart != null ? (1f - Mathf.Clamp01(_cockpitPart.hitPoints / 100f)) : 0f;
-            float rawCrit = Mathf.Clamp01(broken * 0.28f + engFail * 0.25f + ckpDmg * 0.70f + (_ac.disabled ? 0.85f : 0f));
-            CritDamage01 = Mathf.Lerp(CritDamage01, rawCrit, Mathf.Clamp01(dt * 6f));
-
-            // Detect asymmetric left/right wing loss so stick visibly pulls toward damaged side!
+            //    Count ONLY major structural/propulsion/avionics losses (ignore minor gear/flap/door scuffs from firm carrier landings!)
+            int majorBroken = 0;
             LeftWingLost = false; RightWingLost = false;
             if (_ac.partLookup != null)
             {
@@ -617,19 +609,35 @@ namespace KF21Compat035
                     string pn = up.gameObject.name;
                     if (pn == "wing1_L" || pn == "wing2_L" || pn == "wingtip_L") LeftWingLost = true;
                     else if (pn == "wing1_R" || pn == "wing2_R" || pn == "wingtip_R") RightWingLost = true;
+                    if (pn == "wing1_L" || pn == "wing1_R" || pn == "wing2_L" || pn == "wing2_R"
+                        || pn == "engine_L" || pn == "engine_R" || pn == "fuselage_F" || pn == "fuselage_R"
+                        || pn == "cockpit" || pn == "tail_L" || pn == "tail_R" || pn == "intake_L" || pn == "intake_R")
+                        majorBroken++;
                 }
             }
-            float rollBias = (LeftWingLost && !RightWingLost) ? -0.55f : ((RightWingLost && !LeftWingLost) ? +0.55f : 0f);
-            float pitchBias = (_ac.disabled || broken >= 3) ? 0.35f * Mathf.Sin(Time.unscaledTime * 3.1f) : 0f;
-            HydroFailBias = new Vector2(rollBias, pitchBias);
-            StickBuffetAmp = Mathf.Clamp01(StallSeverity * 0.85f + CritDamage01 * 0.65f + Mathf.InverseLerp(7.8f, 10.5f, _ac.gForce) * 0.35f);
-            ThrottleShudder = (engFail > 0 || CritDamage01 > 0.45f) ? Mathf.Clamp01(engFail * 0.5f + CritDamage01 * 0.5f) : 0f;
+            int engFail = 0;
+            if (_turbojets != null)
+            {
+                for (int i = 0; i < _turbojets.Length; i++)
+                    if (_turbojets[i] != null && !_turbojets[i].enabled) engFail++;
+            }
+            // Only count cockpit avionics damage once cockpit HP drops below 65 (immune to hard carrier arrestments!)
+            float ckpDmg = (_cockpitPart != null && _cockpitPart.hitPoints < 65f)
+                ? Mathf.InverseLerp(65f, 0f, _cockpitPart.hitPoints) : 0f;
+            float rawCrit = Mathf.Clamp01(majorBroken * 0.28f + engFail * 0.24f + ckpDmg * 0.72f + (_ac.disabled ? 0.90f : 0f));
+            CritDamage01 = Mathf.Lerp(CritDamage01, rawCrit, Mathf.Clamp01(dt * 6f));
 
-            // 4. Cockpit Interior Scorch Tint when cockpit takes direct damage
+            float rollBias = (LeftWingLost && !RightWingLost) ? -0.55f : ((RightWingLost && !LeftWingLost) ? +0.55f : 0f);
+            float pitchBias = (_ac.disabled || majorBroken >= 3) ? 0.35f * Mathf.Sin(Time.unscaledTime * 3.1f) : 0f;
+            HydroFailBias = new Vector2(rollBias, pitchBias);
+            StickBuffetAmp = Mathf.Clamp01(StallSeverity * 0.85f + CritDamage01 * 0.60f + Mathf.InverseLerp(8.2f, 10.8f, _ac.gForce) * 0.30f);
+            ThrottleShudder = (engFail > 0 || CritDamage01 > 0.55f) ? Mathf.Clamp01(engFail * 0.5f + CritDamage01 * 0.45f) : 0f;
+
+            // 4. Cockpit Interior Scorch Tint when cockpit takes heavy direct combat damage
             if (_interiorMats.Count > 0 && Mathf.Abs(ckpDmg - _lastScorchT) > 0.04f)
             {
                 _lastScorchT = ckpDmg;
-                float dark = Mathf.Lerp(1.0f, 0.52f, Mathf.Clamp01((ckpDmg - 0.15f) / 0.75f));
+                float dark = Mathf.Lerp(1.0f, 0.55f, Mathf.Clamp01((ckpDmg - 0.15f) / 0.80f));
                 for (int i = 0; i < _interiorMats.Count; i++)
                 {
                     var (m, bc) = _interiorMats[i];
@@ -637,21 +645,25 @@ namespace KF21Compat035
                 }
             }
 
-            // 5. Intermittent Electrical Sparks & Subtle Smoke (ONLY in 1st-person cockpit when heavily damaged!)
-            if (inCockpit && CritDamage01 > 0.35f)
+            // 5. Intermittent Electrical Sparks & Subtle Smoke (ONLY in 1st-person cockpit under heavy combat damage!)
+            if (inCockpit && CritDamage01 > 0.52f)
             {
                 if (Time.unscaledTime >= _nextSparkTime)
                 {
-                    float interval = Mathf.Lerp(2.8f, 0.45f, CritDamage01);
+                    float interval = Mathf.Lerp(2.8f, 0.48f, Mathf.InverseLerp(0.52f, 1.0f, CritDamage01));
                     _nextSparkTime = Time.unscaledTime + interval * UnityEngine.Random.Range(0.55f, 1.35f);
                     var sp = (UnityEngine.Random.value < 0.5f) ? _sparkPsL : _sparkPsR;
-                    if (sp != null) sp.Emit(UnityEngine.Random.Range(6, 15));
+                    if (sp != null) sp.Emit(UnityEngine.Random.Range(6, 14));
                 }
-                if (_smokePs != null)
+                if (_smokePs != null && CritDamage01 > 0.60f)
                 {
                     var em = _smokePs.emission;
-                    em.rateOverTime = Mathf.Lerp(0f, 7.5f, Mathf.InverseLerp(0.40f, 0.95f, CritDamage01));
+                    em.rateOverTime = Mathf.Lerp(0f, 7.0f, Mathf.InverseLerp(0.60f, 1.00f, CritDamage01));
                     if (!_smokePs.isPlaying) _smokePs.Play();
+                }
+                else if (_smokePs != null && _smokePs.isPlaying)
+                {
+                    _smokePs.Stop(true, ParticleSystemStopBehavior.StopEmitting);
                 }
             }
             else if (_smokePs != null && _smokePs.isPlaying)
@@ -660,15 +672,15 @@ namespace KF21Compat035
             }
 
             // 6. Voltage-Drop Brownout Flicker + Plan B Synchronized Native PhysicalHUDRoot Fault!
+            //    Requires severe combat damage (>0.70) or aircraft disabled — NEVER fires on a firm carrier landing!
             bool brownout = false;
-            if (inCockpit && CritDamage01 > 0.52f)
+            if (inCockpit && (CritDamage01 > 0.70f || _ac.disabled))
             {
-                // Deterministic pseudo-random short stutter pattern (never stuck permanently off unless dead!)
                 float t = Time.unscaledTime;
                 float wave = Mathf.Sin(t * 29.3f) * Mathf.Sin(t * 11.7f) + Mathf.Sin(t * 47.1f) * 0.5f;
-                float thresh = Mathf.Lerp(1.18f, 0.42f, Mathf.InverseLerp(0.52f, 1.00f, CritDamage01));
+                float thresh = Mathf.Lerp(1.20f, 0.45f, Mathf.InverseLerp(0.70f, 1.00f, CritDamage01));
                 brownout = (wave > thresh);
-                if (_ac.disabled && broken >= 4 && (t % 2.4f) > 0.55f) brownout = true;
+                if (_ac.disabled && majorBroken >= 3 && (t % 2.4f) > 0.55f) brownout = true;
             }
             IsBrownoutOff = brownout;
             SyncNativePhysicalHudFault(inCockpit && brownout);
