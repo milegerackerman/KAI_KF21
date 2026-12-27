@@ -1,0 +1,15 @@
+# Compiled binaries & Blueprinter bundles (distributed via GitHub Releases)
+*.nobp
+*.dll
+*.pdb
+*.zip
+
+# Blender / Unity / Build intermediates
+*.blend
+*.blend1
+*.fbx
+*.log
+build_nobp/
+backup_*/
+release_github/
+scratch/
