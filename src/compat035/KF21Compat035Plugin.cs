@@ -25,6 +25,7 @@ namespace KF21Compat035
         private static int _lastWeaponPackTotalAdded = -1;
         private static Sprite _mapIcon;
         private static Sprite _statusWireframe;
+        private static Dictionary<string, Sprite> _statusPartSprites;
 
         private void Awake()
         {
@@ -190,6 +191,94 @@ namespace KF21Compat035
         {
             if (_statusWireframe == null) _statusWireframe = LoadEmbeddedSprite("KF21_StatusWireframe.png", "KF21_StatusWireframe");
             return _statusWireframe;
+        }
+
+        private static readonly string[] StatusPartIdNames = {
+            "",           // 0 = empty
+            "nose",       // 1
+            "cockpit",    // 2
+            "fuselage_F", // 3
+            "fuselage_R", // 4
+            "tail",       // 5
+            "nozzle_R",   // 6
+            "nozzle_L",   // 7
+            "engine_R",   // 8
+            "engine_L",   // 9
+            "gearbay_R",  // 10
+            "gearbay_L",  // 11
+            "wingRoot_R", // 12
+            "wingRoot_L", // 13
+            "wing1_FR",   // 14
+            "wing1_FL",   // 15
+            "wing1_R",    // 16
+            "wing1_L",    // 17
+            "wing2_FR",   // 18
+            "wing2_FL",   // 19
+            "wing2_R",    // 20
+            "wing2_L",    // 21
+            "wingtip_R",  // 22
+            "wingtip_L",  // 23
+            "flap_R",     // 24
+            "flap_L",     // 25
+            "aileron_R",  // 26
+            "aileron_L",  // 27
+            "elevator_R", // 28
+            "elevator_L", // 29
+            "tail_R",     // 30
+            "tail_L",     // 31
+        };
+
+        internal static Dictionary<string, Sprite> GetStatusPartSprites()
+        {
+            if (_statusPartSprites != null) return _statusPartSprites;
+            _statusPartSprites = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var asm = typeof(KF21Compat035Plugin).Assembly;
+                using (var stream = asm.GetManifestResourceStream("KF21_StatusPartMap.png"))
+                {
+                    if (stream == null) return _statusPartSprites;
+                    byte[] data = new byte[stream.Length];
+                    int off = 0;
+                    while (off < data.Length) { int n = stream.Read(data, off, data.Length - off); if (n <= 0) break; off += n; }
+                    var src = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                    if (!ImageConversion.LoadImage(src, data, false)) { UnityEngine.Object.Destroy(src); return _statusPartSprites; }
+                    int w = src.width, h = src.height;
+                    var srcPx = src.GetPixels32();
+                    UnityEngine.Object.Destroy(src);
+
+                    var partBufs = new Color32[StatusPartIdNames.Length][];
+                    for (int pid = 1; pid < StatusPartIdNames.Length; pid++)
+                        partBufs[pid] = new Color32[w * h];
+
+                    for (int i = 0; i < srcPx.Length; i++)
+                    {
+                        byte pid = srcPx[i].r;
+                        if (pid >= 1 && pid < StatusPartIdNames.Length && srcPx[i].a > 127)
+                            partBufs[pid][i] = new Color32(255, 255, 255, 255);
+                    }
+
+                    for (int pid = 1; pid < StatusPartIdNames.Length; pid++)
+                    {
+                        var t = new Texture2D(w, h, TextureFormat.RGBA32, false)
+                        {
+                            name = "KF21_Status_" + StatusPartIdNames[pid],
+                            wrapMode = TextureWrapMode.Clamp,
+                            filterMode = FilterMode.Bilinear,
+                            hideFlags = HideFlags.HideAndDontSave
+                        };
+                        t.SetPixels32(partBufs[pid]);
+                        t.Apply(false, true);
+                        var sp = Sprite.Create(t, new Rect(0f, 0f, w, h), new Vector2(0.5f, 0.5f), 100f);
+                        sp.name = t.name;
+                        sp.hideFlags = HideFlags.HideAndDontSave;
+                        _statusPartSprites[StatusPartIdNames[pid]] = sp;
+                    }
+                    Log?.LogInfo($"[KF21Status] Decoded {_statusPartSprites.Count} exact 1:1 KF-21 StatusDisplay part sprites ({w}x{h})!");
+                }
+            }
+            catch (Exception ex) { Log?.LogWarning("[KF21Status] Part map decode error: " + ex.Message); }
+            return _statusPartSprites;
         }
 
         internal static void EnsurePatched(Aircraft liveInstance = null)
@@ -674,10 +763,9 @@ namespace KF21Compat035
                     if (oldStream > 0.01f && oldStream < 0.95f)
                         SetField(ap, "streamlining", Mathf.Clamp(oldStream * 1.06f, 0.1f, 0.95f));
 
-                    // Balanced supersonic structural reinforcement (4.5x breakForce/breakTorque with 380k floor = 3.8 MN
-                    // in PhysX, + solverIterations 6->16 strictly <20 so FixedJoints never flip to HingeJoints!).
-                    // >6x stronger than Mach 1.9 / 10G flight loads (zero mid-air snap-G bugs), while allowing
-                    // high-speed ground/mid-air crashes & combat hits to shatter ALL 34 UnitParts naturally!
+                    // Realistic vanilla-matched structural strength (1.35x breakForce/breakTorque, 45k floor = 450kN PhysX,
+                    // solverIterations=16): our 10G Digital FLCS prevents false snap-G spikes in clean flight, while
+                    // AAM/SAM missile blasts & cannon bursts shatter and rip off wings/tails/fuselage identically to vanilla!
                     var joints = GetField<PartJoint[]>(ap, "joints");
                     if (joints != null)
                     {
@@ -687,8 +775,8 @@ namespace KF21Compat035
                             if (pj == null) continue;
                             float bf = GetField<float>(pj, "breakForce");
                             float bt = GetField<float>(pj, "breakTorque");
-                            if (bf > 10f) SetField(pj, "breakForce", Mathf.Max(bf * 4.5f, 380000f));
-                            if (bt > 10f) SetField(pj, "breakTorque", Mathf.Max(bt * 4.5f, 380000f));
+                            if (bf > 10f) SetField(pj, "breakForce", Mathf.Max(bf * 1.35f, 45000f));
+                            if (bt > 10f) SetField(pj, "breakTorque", Mathf.Max(bt * 1.35f, 45000f));
                             int si = GetField<int>(pj, "solverIterations");
                             if (si > 0 && si < 16) SetField(pj, "solverIterations", 16);
                             joints[ji] = (PartJoint)pj;
@@ -696,7 +784,7 @@ namespace KF21Compat035
                         }
                     }
                 }
-                Log.LogInfo($"[KF21Aero] Tuned {tunedParts} AeroParts & balanced {reinforcedJoints} PartJoints (4.5x / >=3.8MN PhysX, solverIter=16) for Mach 1.9 high-G + authentic 34-part crash breakup.");
+                Log.LogInfo($"[KF21Aero] Tuned {tunedParts} AeroParts & vanilla-balanced {reinforcedJoints} PartJoints (1.35x / >=450kN PhysX, solverIter=16) for 10G flight + authentic missile breakup.");
             }
             else
             {
@@ -1883,11 +1971,10 @@ namespace KF21Compat035
                     __instance.gameObject.AddComponent<KF21BellyEjectorController>();
             }
 
-            // 1. HIGH-AoA STRUCTURAL PROTECTION:
-            //    Nuclear Option's AeroPart.CheckAttachment() forces parentUnit.BreakPart() whenever a
-            //    PhysX FixedJoint elastically flexes >0.5m && >10deg for a single frame (even when
-            //    breakForce=10MN never broke!). Skip false-positive elastic-flex snaps on healthy,
-            //    airborne KF-21 parts while preserving 100% authentic combat damage & ground crash breakup!
+            // 1. HIGH-AoA STRUCTURAL PROTECTION (PRISTINE FLIGHT ONLY):
+            //    Skip false-positive elastic-flex snaps ONLY on untouched pristine parts (hitPoints >= 95).
+            //    The moment a part takes ANY missile/gun/blast hit (hitPoints < 95) or is near ground,
+            //    100% native Nuclear Option CheckAttachment() breakup runs unrestricted!
             [HarmonyPatch(typeof(AeroPart), "CheckAttachment")]
             [HarmonyPrefix]
             private static bool OnAeroPartCheckAttachment(AeroPart __instance)
@@ -1895,8 +1982,8 @@ namespace KF21Compat035
                 if (__instance == null) return true;
                 var ac = __instance.parentUnit as Aircraft;
                 if (ac == null || ac.definition == null || ac.definition.jsonKey != AircraftKey) return true;
-                if (ac.disabled || ac.radarAlt <= 2.5f) return true; // Authentic ground crash disintegration!
-                if (__instance.hitPoints <= 25f) return true;        // Authentic combat damage breakup!
+                if (ac.disabled || ac.radarAlt <= 5.0f) return true; // Authentic ground crash disintegration!
+                if (__instance.hitPoints < 95f) return true;         // ANY combat damage -> 100% authentic missile/gun breakup!
                 return false;
             }
 
@@ -1958,11 +2045,8 @@ namespace KF21Compat035
             }
 
             // 1b. HIGH-ALTITUDE (>10,000m) PHYSX G-SPIKE PILOT INSTANT-DEATH PROTECTION:
-            //     At >10km thin air + Mach 1.8+, FBW remapFactor rises to 1.0 and single-frame PhysX
-            //     constraint impulses on cockpit.rb can spike accel^2 > 400 (>20G) for 1 physics tick,
-            //     causing Pilot.TakeGForceDamage(sqrGForces) to insta-kill the pilot on an intact jet!
-            //     Block false-positive airborne G-spike kills while preserving 100% authentic GLOC,
-            //     authentic combat cockpit hits (hitPoints <= 25), and authentic ground crash kills (radarAlt <= 5m)!
+            //     Blocks ONLY fake 1-tick thin-air physics G-spikes on an intact, undamaged jet;
+            //     allows ALL authentic missile blast shocks (>40G), cockpit hits (<90 HP), and ground crashes!
             [HarmonyPatch(typeof(Pilot), "TakeGForceDamage")]
             [HarmonyPrefix]
             private static bool OnPilotTakeGForceDamage(Pilot __instance, float sqrGForces)
@@ -1970,14 +2054,14 @@ namespace KF21Compat035
                 if (__instance == null) return true;
                 var ac = __instance.aircraft;
                 if (ac == null || ac.definition == null || ac.definition.jsonKey != AircraftKey) return true;
-                if (ac.disabled || ac.radarAlt <= 5.0f) return true; // Authentic ground crash kill!
+                if (ac.disabled || ac.radarAlt <= 8.0f) return true;   // Authentic ground crash kill!
+                if (sqrGForces >= 1600f) return true;                   // >=40G real explosion/missile blast shock!
                 var up = GetField<UnitPart>(__instance, "unitPart");
-                if (up != null && up.hitPoints <= 25f) return true;  // Authentic combat cockpit hit!
+                if (up != null && up.hitPoints < 90f) return true;      // Authentic combat cockpit hit!
                 return false;
             }
 
-            // 1b-2. Prevent Nuclear Option's AircraftSkin shader from alpha-clipping 95% of a damaged KF-21
-            //       part into invisible air ("floating 21-01 confetti") when hitPoints approaches 0!
+            // 1b-2. Progressive battle-damage skin sync + realistic structural joint weakening under combat hits!
             [HarmonyPatch(typeof(UnitPart), "ApplyDamage")]
             [HarmonyPostfix]
             private static void OnUnitPartApplyDamage(UnitPart __instance)
@@ -1986,6 +2070,29 @@ namespace KF21Compat035
                 var ac = __instance.parentUnit as Aircraft;
                 if (ac == null || ac.definition == null || ac.definition.jsonKey != AircraftKey) return;
                 ac.GetComponent<KF21DamageModelSync>()?.SyncPartHitPoints(__instance, __instance.hitPoints);
+
+                // Weaken live PhysX joints proportionally as a part takes missile/cannon damage so
+                // damaged wings, tails & engines realistically snap off under blast or high-G airloads!
+                if (__instance is AeroPart ap && __instance.hitPoints < 92f)
+                {
+                    var joints = GetField<PartJoint[]>(ap, "joints");
+                    if (joints != null)
+                    {
+                        float hpFrac = Mathf.Clamp(__instance.hitPoints / 100f, 0.04f, 1.0f);
+                        float mult = hpFrac * hpFrac; // quadratic structural weakening under battle damage
+                        for (int ji = 0; ji < joints.Length; ji++)
+                        {
+                            object pj = joints[ji];
+                            if (pj == null) continue;
+                            var uj = GetField<Joint>(pj, "joint");
+                            if (uj == null) continue;
+                            float bf = GetField<float>(pj, "breakForce");
+                            float bt = GetField<float>(pj, "breakTorque");
+                            if (bf > 10f) uj.breakForce  = Mathf.Min(uj.breakForce,  bf * 10f * mult);
+                            if (bt > 10f) uj.breakTorque = Mathf.Min(uj.breakTorque, bt * 10f * mult);
+                        }
+                    }
+                }
             }
 
             // 1c. KF-21 DEDICATED DIGITAL FLCS (C* / 10.0G Nz + AoA HYBRID LAW + 1G AUTO-TRIM + POST-STALL ASSIST-OFF):
@@ -2583,6 +2690,79 @@ namespace KF21Compat035
                     var wf = GetStatusWireframe();
                     var bg = GetField<UnityEngine.UI.Image>(__instance, "aircraftBackground");
                     if (wf != null && bg != null) { bg.sprite = wf; bg.preserveAspect = true; }
+
+                    // Replace ALL 31 donor KR-67 part sprites with pixel-exact 1:1 KF-21 part masks aligned to aircraftBackground!
+                    var partSprites = GetStatusPartSprites();
+                    var list = GetField<List<PartStatusDisplay>>(__instance, "statusDisplays");
+                    if (list != null && bg != null && partSprites.Count > 0)
+                    {
+                        var bgRt = bg.rectTransform;
+                        int replaced = 0;
+                        for (int i = 0; i < list.Count; i++)
+                        {
+                            var psd = list[i];
+                            if (psd == null) continue;
+                            var img = GetField<UnityEngine.UI.Image>(psd, "partImage");
+                            var up  = GetField<UnitPart>(psd, "unitPart");
+                            if (img == null) continue;
+                            string key = (up != null && up.gameObject != null) ? up.gameObject.name : img.gameObject.name;
+                            if (!partSprites.TryGetValue(key, out var sp) && img.gameObject != null)
+                                partSprites.TryGetValue(img.gameObject.name, out sp);
+                            if (sp != null)
+                            {
+                                img.sprite = sp;
+                                img.preserveAspect = true;
+                                var rt = img.rectTransform;
+                                if (rt != null && bgRt != null)
+                                {
+                                    rt.anchorMin = bgRt.anchorMin;
+                                    rt.anchorMax = bgRt.anchorMax;
+                                    rt.pivot     = bgRt.pivot;
+                                    rt.anchoredPosition = bgRt.anchoredPosition;
+                                    rt.sizeDelta        = bgRt.sizeDelta;
+                                    rt.localScale       = Vector3.one;
+                                    rt.localRotation    = Quaternion.identity;
+                                }
+                                replaced++;
+                            }
+                            else
+                            {
+                                // Hide any leftover unmapped donor KR-67 silhouette piece so zero overhang shows!
+                                img.enabled = false;
+                            }
+                        }
+                        // Ensure the crisp white KF-21 wireframe renders cleanly on top of all 31 damage fills!
+                        bg.transform.SetAsLastSibling();
+                        Log?.LogInfo($"[KF21Status] Replaced {replaced}/{list.Count} StatusDisplay parts with exact 1:1 KF-21 silhouettes!");
+                    }
+                }
+                catch (Exception ex) { Log?.LogWarning("[KF21Status] Init error: " + ex.Message); }
+            }
+
+            // Shield sealed KF-21 cockpit from unshadowed IRFlare orange-red PointLight bleed in 1st-person view!
+            // (Flares still illuminate the aircraft exterior normally in 3rd-person view!)
+            [HarmonyPatch(typeof(IRFlare), "Update")]
+            [HarmonyPostfix]
+            private static void OnIRFlareUpdate(IRFlare __instance)
+            {
+                try
+                {
+                    if (__instance == null) return;
+                    var fl = GetField<Light>(__instance, "flareLight");
+                    if (fl == null) return;
+                    bool inKfCockpit = (CameraStateManager.cameraMode == CameraMode.cockpit)
+                                    && CombatHUD.i != null && CombatHUD.i.aircraft != null
+                                    && CombatHUD.i.aircraft.definition != null
+                                    && CombatHUD.i.aircraft.definition.jsonKey == AircraftKey;
+                    if (!inKfCockpit)
+                    {
+                        if (!fl.enabled) fl.enabled = true;
+                        return;
+                    }
+                    var owner = GetField<Aircraft>(__instance, "aircraft");
+                    bool nearOwn = (owner == CombatHUD.i.aircraft)
+                                || ((__instance.transform.position - CombatHUD.i.aircraft.transform.position).sqrMagnitude < 400f);
+                    if (nearOwn && fl.enabled) fl.enabled = false;
                 }
                 catch { }
             }
@@ -3077,6 +3257,7 @@ namespace KF21Compat035
         private Transform _intakeFanL, _intakeFanR;
         private NozzlePetalMorph _nozzleMorphL, _nozzleMorphR;
         private Transform _stick, _throttle, _gearLever, _pedalL, _pedalR;
+        private KF21CockpitDamageFX _dmgFx;
 
         // Native KR-67 ControlSurface visibleMeshes (via Aircraft.partLookup!)
         private Transform _natElevL, _natElevR, _natAilL, _natAilR, _natFlapL, _natFlapR;
@@ -3092,7 +3273,7 @@ namespace KF21Compat035
         private Vector3 _axFanL, _axFanR;
         private LandingGear _natGearF;
         private Vector3 _steerFRestLocalPos;
-        private Vector3 _axSteerOleoUp;
+        private float _wheelFRadius = 0.281f;
         private float _noseOleoOffset;
 
         public float NozzleRadL => _nozzleRadL;
@@ -3271,14 +3452,51 @@ namespace KF21Compat035
             _axPedalR       = LocalAxis(_pedalR,    Vector3.right);
 
             if (_steerF != null)
-            {
                 _steerFRestLocalPos = _steerF.localPosition;
-                _axSteerOleoUp = (_steerF.parent != null)
-                    ? _steerF.parent.InverseTransformDirection(transform.up).normalized
-                    : Vector3.up;
-            }
-            foreach (var lg in GetComponentsInChildren<LandingGear>(true))
+            if (_wheelF != null)
             {
+                var mfW = _wheelF.GetComponent<MeshFilter>();
+                if (mfW != null && mfW.sharedMesh != null)
+                {
+                    var verts = mfW.sharedMesh.vertices;
+                    float maxDrop = 0f;
+                    for (int vi = 0; vi < verts.Length; vi++)
+                    {
+                        Vector3 wp = _wheelF.TransformPoint(verts[vi]);
+                        float drop = Vector3.Dot(_wheelF.position - wp, transform.up);
+                        if (drop > maxDrop) maxDrop = drop;
+                    }
+                    if (maxDrop > 0.12f && maxDrop < 0.70f)
+                        _wheelFRadius = maxDrop;
+                }
+            }
+            BindNativeFrontGear();
+
+            KF21Compat035Plugin.Log?.LogInfo(
+                $"[KF21Anim] Ready: Surfaces=OK, F414PetalMorph=({_nozzleMorphL?.IsValid == true}/{_nozzleMorphR?.IsValid == true}), NativeCS={_boundNative}, WheelFR={_wheelFRadius:F3}m, FrontGear={(_natGearF != null)}");
+
+            bool gearUp = IsGearRetracted();
+            _gearRetractT = gearUp ? 1f : 0f;
+            ApplyGearPose(_gearRetractT);
+        }
+
+        private void BindNativeFrontGear()
+        {
+            if (_natGearF != null) return;
+            var allLg = new List<LandingGear>(GetComponentsInChildren<LandingGear>(true));
+            if (_ac != null && _ac.partLookup != null)
+            {
+                for (int i = 0; i < _ac.partLookup.Count; i++)
+                {
+                    var up = _ac.partLookup[i];
+                    if (up == null) continue;
+                    foreach (var clg in up.GetComponentsInChildren<LandingGear>(true))
+                        if (clg != null && !allLg.Contains(clg)) allLg.Add(clg);
+                }
+            }
+            for (int i = 0; i < allLg.Count; i++)
+            {
+                var lg = allLg[i];
                 if (lg == null) continue;
                 bool isF = lg.gameObject.name.IndexOf("_F", StringComparison.OrdinalIgnoreCase) >= 0;
                 if (!isF)
@@ -3287,13 +3505,6 @@ namespace KF21Compat035
                 }
                 if (isF) { _natGearF = lg; break; }
             }
-
-            KF21Compat035Plugin.Log?.LogInfo(
-                $"[KF21Anim] Ready: Surfaces=OK, F414PetalMorph=({_nozzleMorphL?.IsValid == true}/{_nozzleMorphR?.IsValid == true}), NativeCS={_boundNative}");
-
-            bool gearUp = IsGearRetracted();
-            _gearRetractT = gearUp ? 1f : 0f;
-            ApplyGearPose(_gearRetractT);
         }
 
         private bool IsGearRetracted()
@@ -3484,13 +3695,14 @@ namespace KF21Compat035
             _gearRetractT = Mathf.MoveTowards(_gearRetractT, targetGear, dt / 2.2f);
             ApplyGearPose(_gearRetractT);
 
-            // 4. Nose Wheel Steering, Live Oleo Ground-Lock & Wheel Spin
+            // 4. Nose Wheel Steering, Exact 0.0mm Oleo Ground-Lock & Wheel Spin
             if (_gearRetractT < 0.05f)
             {
                 if (_steerF != null)
                 {
                     _steerF.localRotation = Quaternion.AngleAxis(+_yawS * 28f, _axSteerF);
-                    // Live oleo stroke sync: keeps KF21_Wheel_F bottom glued 0.0mm flush to tarmac across all loadouts!
+                    if (_natGearF == null) BindNativeFrontGear();
+                    // Live oleo stroke sync: keeps KF21_Wheel_F true mesh bottom 0.0mm flush to tarmac/deck!
                     float targetOleo = 0f;
                     if (_natGearF != null && _wheelF != null)
                     {
@@ -3500,19 +3712,21 @@ namespace KF21Compat035
                             var hit = KF21Compat035Plugin.GetField<RaycastHit>(_natGearF, "hit");
                             if (hit.collider != null)
                             {
-                                // Neutral tire bottom (without current oleo offset) vs live tarmac hit point
-                                float curBottomY = _wheelF.position.y - 0.281f;
-                                float neutralBottomY = curBottomY - _noseOleoOffset;
-                                targetOleo = Mathf.Clamp(hit.point.y - neutralBottomY, -0.22f, +0.20f);
+                                Vector3 curBottomW = _wheelF.position - transform.up * _wheelFRadius;
+                                float errUp = Vector3.Dot(hit.point - curBottomW, transform.up);
+                                targetOleo = Mathf.Clamp(_noseOleoOffset + errUp, -0.25f, +0.42f);
                             }
                         }
                     }
-                    _noseOleoOffset = Mathf.Lerp(_noseOleoOffset, targetOleo, 1f - Mathf.Exp(-18f * dt));
-                    _steerF.localPosition = _steerFRestLocalPos + _axSteerOleoUp * _noseOleoOffset;
+                    _noseOleoOffset = Mathf.Lerp(_noseOleoOffset, targetOleo, 1f - Mathf.Exp(-24f * dt));
+                    Vector3 localOleo = (_steerF.parent != null)
+                        ? _steerF.parent.InverseTransformVector(transform.up * _noseOleoOffset)
+                        : Vector3.up * _noseOleoOffset;
+                    _steerF.localPosition = _steerFRestLocalPos + localOleo;
                 }
                 if (_ac.radarAlt < 4.5f && _ac.speed > 0.2f)
                 {
-                    _wheelSpinF = (_wheelSpinF + (_ac.speed / 0.28f) * Mathf.Rad2Deg * dt) % 360f;
+                    _wheelSpinF = (_wheelSpinF + (_ac.speed / Mathf.Max(0.15f, _wheelFRadius)) * Mathf.Rad2Deg * dt) % 360f;
                     _wheelSpinM = (_wheelSpinM + (_ac.speed / 0.45f) * Mathf.Rad2Deg * dt) % 360f;
                     if (_wheelF != null) _wheelF.localRotation = Quaternion.AngleAxis(+_wheelSpinF, _axWheelF);
                     if (_wheelL != null) _wheelL.localRotation = Quaternion.AngleAxis(+_wheelSpinM, _axWheelL);
@@ -3523,21 +3737,42 @@ namespace KF21Compat035
             {
                 _steerF.localRotation = Quaternion.Slerp(_steerF.localRotation, Quaternion.identity, 10f * dt);
                 _noseOleoOffset = Mathf.Lerp(_noseOleoOffset, 0f, 10f * dt);
-                _steerF.localPosition = _steerFRestLocalPos + _axSteerOleoUp * _noseOleoOffset;
+                Vector3 localOleo = (_steerF.parent != null)
+                    ? _steerF.parent.InverseTransformVector(transform.up * _noseOleoOffset)
+                    : Vector3.up * _noseOleoOffset;
+                _steerF.localPosition = _steerFRestLocalPos + localOleo;
             }
 
-            // 5. Live 3D Cockpit HOTAS & Footwell Rudder Pedals
+            // 5. Live 3D Cockpit HOTAS & Footwell Rudder Pedals (with Aerodynamic Buffet & Hydraulic-Failure Loss-of-Control!)
+            if (_dmgFx == null && _ac != null) _dmgFx = _ac.GetComponent<KF21CockpitDamageFX>();
+            float stickShakeP = 0f, stickShakeR = 0f, pedalShake = 0f, thrShake = 0f;
+            float hydroBiasR = 0f, hydroBiasP = 0f;
+            if (_dmgFx != null)
+            {
+                float bAmp = _dmgFx.StickBuffetAmp;
+                if (bAmp > 0.02f)
+                {
+                    float t = Time.unscaledTime;
+                    stickShakeP = (Mathf.Sin(t * 47.0f) * 0.65f + Mathf.Sin(t * 83.0f) * 0.35f) * bAmp * 4.8f;
+                    stickShakeR = (Mathf.Cos(t * 53.0f) * 0.65f + Mathf.Sin(t * 91.0f) * 0.35f) * bAmp * 5.2f;
+                    pedalShake  = Mathf.Sin(t * 61.0f) * bAmp * 4.0f;
+                }
+                hydroBiasR = _dmgFx.HydroFailBias.x * 11.0f; // Asymmetric wing-loss pulls stick toward damaged side!
+                hydroBiasP = _dmgFx.HydroFailBias.y * 8.0f;
+                if (_dmgFx.ThrottleShudder > 0.02f)
+                    thrShake = Mathf.Sin(Time.unscaledTime * 58.0f) * _dmgFx.ThrottleShudder * 2.8f;
+            }
             if (_stick != null)
-                _stick.localRotation = Quaternion.AngleAxis(+_pitchS * 12f, _axStickRight)
-                                     * Quaternion.AngleAxis(-_rollS  * 12f, _axStickFwd);
+                _stick.localRotation = Quaternion.AngleAxis(+_pitchS * 12f + hydroBiasP + stickShakeP, _axStickRight)
+                                     * Quaternion.AngleAxis(-_rollS  * 12f + hydroBiasR + stickShakeR, _axStickFwd);
             if (_throttle != null)
-                _throttle.localRotation = Quaternion.AngleAxis(Mathf.Lerp(-16f, +22f, _thrS), _axThrRight);
+                _throttle.localRotation = Quaternion.AngleAxis(Mathf.Lerp(-16f, +22f, _thrS) + thrShake, _axThrRight);
             if (_gearLever != null)
                 _gearLever.localRotation = Quaternion.AngleAxis(Mathf.Lerp(0f, +38f, _gearRetractT), _axGearLevRight);
             if (_pedalL != null)
-                _pedalL.localRotation = Quaternion.AngleAxis(-_yawS * 16f + _brakeS * 10f, _axPedalL);
+                _pedalL.localRotation = Quaternion.AngleAxis(-_yawS * 16f + _brakeS * 10f + pedalShake, _axPedalL);
             if (_pedalR != null)
-                _pedalR.localRotation = Quaternion.AngleAxis(+_yawS * 16f + _brakeS * 10f, _axPedalR);
+                _pedalR.localRotation = Quaternion.AngleAxis(+_yawS * 16f + _brakeS * 10f - pedalShake, _axPedalR);
         }
 
         private void ApplyGearPose(float t)
@@ -4217,6 +4452,35 @@ namespace KF21Compat035
             foreach (var s in _slots) if (s.Attached && s.IsLeft == isLeft) ReleaseSlot(s, true);
         }
 
+        public void ReleaseAllOnDestruction()
+        {
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                if (s.Attached) ReleaseSlot(s, true);
+                else if (s.TankMesh != null)
+                {
+                    foreach (var mr in s.TankMesh.GetComponentsInChildren<MeshRenderer>(true))
+                        if (mr != null) mr.enabled = false;
+                }
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (_slots.Count == 0) return;
+            bool acDead = (_aircraft == null || _aircraft.disabled);
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                if (!s.Attached) continue;
+                bool wingGone = (s.WingPart != null && (s.WingPart.IsDetached() || s.WingPart.hitPoints <= 1f));
+                bool hpGone = (s.Hardpoint == null || s.Hardpoint.transform == null || !s.Hardpoint.transform.gameObject.activeInHierarchy);
+                if (acDead || wingGone || hpGone)
+                    ReleaseSlot(s, true);
+            }
+        }
+
         private void ReleaseSlot(TankSlot s, bool fromWingBreak)
         {
             if (!s.Attached) return;
@@ -4289,6 +4553,15 @@ namespace KF21Compat035
 
         private void OnDestroy()
         {
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                if (s.TankMesh != null)
+                {
+                    foreach (var mr in s.TankMesh.GetComponentsInChildren<MeshRenderer>(true))
+                        if (mr != null) mr.enabled = false;
+                }
+            }
             if (_aircraft != null && _subscribed)
             {
                 var wm = _aircraft.weaponManager ?? _aircraft.GetComponentInChildren<WeaponManager>(true);
@@ -4816,7 +5089,15 @@ namespace KF21Compat035
                 }
             }
             Vector3 next = cur + step;
-            if (Terrain.activeTerrain != null)
+            float seaY = next.GlobalY();
+            if (seaY <= 0f)
+            {
+                // Sink smoothly below ocean surface & clean up!
+                Velocity *= Mathf.Max(0f, 1f - 5.0f * dt);
+                Velocity.y = Mathf.Min(Velocity.y, -2.5f);
+                if (seaY < -8f) { Destroy(gameObject); return; }
+            }
+            else if (Terrain.activeTerrain != null)
             {
                 float ty = Terrain.activeTerrain.SampleHeight(next) + Terrain.activeTerrain.transform.position.y;
                 if (next.y < ty + RestHeight && Velocity.y < 0f)
@@ -4827,7 +5108,6 @@ namespace KF21Compat035
                     if (Velocity.sqrMagnitude < 1.2f && _bounces >= 2) { _settled = true; Velocity = AngularVelocity = Vector3.zero; }
                 }
             }
-            else if (next.y <= 0f) { next.y = Mathf.Max(-2.5f, next.y); Velocity *= Mathf.Max(0f, 1f - 4.5f * dt); if (next.y <= -2.4f) _settled = true; }
             transform.position = next;
             transform.Rotate(AngularVelocity * dt, Space.Self);
         }
@@ -5212,8 +5492,19 @@ namespace KF21Compat035
             enabled = false;
             if (_aircraft == null) return;
 
-            var gears = _aircraft.GetComponentsInChildren<LandingGear>(true);
-            if (gears == null || gears.Length == 0) return;
+            var gearList = new List<LandingGear>(_aircraft.GetComponentsInChildren<LandingGear>(true));
+            if (_aircraft.partLookup != null)
+            {
+                for (int i = 0; i < _aircraft.partLookup.Count; i++)
+                {
+                    var up = _aircraft.partLookup[i];
+                    if (up == null) continue;
+                    foreach (var clg in up.GetComponentsInChildren<LandingGear>(true))
+                        if (clg != null && !gearList.Contains(clg)) gearList.Add(clg);
+                }
+            }
+            if (gearList.Count == 0) return;
+            var gears = gearList.ToArray();
 
             // Compute total aircraft mass (dry + fuel + mounted ordnance)
             float totalMass = 0f;
