@@ -1,5 +1,11 @@
 # Changelog — KAI KF-21 Boramae Mod
 
+## KF21_1.4.2 (2026-12-27) — Destroyed Cockpit Wreckage, Active-Only HUD Countermeasure, Runway Track Hold & Private Belly Mount Isolation
+- **Destroyed Cockpit Wreckage Retained (Plan A)**: Fixed `KF21DamageModelSync.OnNativePartFragmented()` hiding the entire cockpit pod and seat when destroyed; charred cockpit hull (`_HitPoints = 0`), seat, and pilot now stay visible and tumble together realistically (only displays go dark).
+- **Active-Only HUD Countermeasure Display**: HUD glass now reads `countermeasureManager.GetActiveCountermeasure()` directly, showing ONLY `FLR xx` when flares are selected or ONLY `ECM RDY / ECM JAM` when the radar jammer is selected.
+- **Runway Centerline Track Hold (Zero Takeoff Left Drift)**: Added hands-off heading track hold (`MODE 0`) plus faster `75°/s` nosewheel centering to eliminate leftward yaw drift during runway and Hyperion carrier takeoffs while releasing instantaneously on rudder input.
+- **Private Conformal Belly Bay Isolation**: Cloned 4 private KF-21 single-missile belly mounts (`kf21_belly_aam2/4/3/1`) from untouched external single mounts and purged shared `AAM*_single_internal` / `x2` entries from `HardpointSet[1]`, completely preventing other aircraft mods that mutate vanilla internal bay mounts from hijacking KF-21's Conformal Belly Bay (x4).
+
 ## KF21_1.4.1 (2026-12-27) — Heavy Ordnance Camera Lock, Approach AoA Indexer & Carrier Touchdown Durability Hotfix
 - **Heavy Ordnance Cockpit Camera Lift Fixed**: Reparented `KF21_CockpitViewPoint` onto the root `Aircraft` RigidBody (`kfRoot`) while intact (matching `KF21_Cockpit_Static`, `Cockpit_HUD_Glass`, and `Cockpit_LAD_FullScreen`) while mapping it to `"cockpit"` in `KF21DamageModelSync` for breakup/detachment — eliminating cockpit eye-height lift caused by `FixedJoint` flex under heavy Set 2 / Set 3 ordnance (KH-38, BrahMos, P-270, Tusko-N, GBU-31).
 - **HUD Approach AoA Indexer Calibrated**: Added Weight-On-Wheels ground cutoff (strictly hidden on deck/runway when `radarAlt <= 3.5 m` or `speed <= 32 m/s`), fixed Navy/Fighter chevron direction (`v` top = SLOW/high AoA `> 9.5°`, `O` middle = ON-SPEED `5.5°–10.8°`, `^` bottom = FAST/low AoA `< 6.5°`), and set unlit symbols to `alpha = 0` so no dark ink-blots appear against bright skies.

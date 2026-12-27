@@ -2138,13 +2138,30 @@ namespace KF21Compat035
 
                 if (_holoCmTxt != null)
                 {
-                    int flCur = 0;
-                    if (_flareEjectors != null)
-                        for (int i = 0; i < _flareEjectors.Length; i++)
-                            if (_flareEjectors[i] != null) flCur += _flareEjectors[i].GetAmmo();
-                    bool hasJam = (_radarJammers != null && _radarJammers.Length > 0);
-                    _holoCmTxt.text = $"FLR {flCur:D2}\n{(hasJam ? "ECM RDY" : "ECM ---")}";
-                    _holoCmTxt.color = flCur == 0 ? ColRed : (flCur <= 12 ? ColAmber : ColCyan);
+                    Countermeasure activeCm = null;
+                    try
+                    {
+                        if (_aircraft.countermeasureManager != null)
+                            activeCm = _aircraft.countermeasureManager.GetActiveCountermeasure();
+                    }
+                    catch { }
+
+                    if (activeCm is RadarJammer activeJam)
+                    {
+                        float jamNow = KF21Compat035Plugin.GetField<float>(activeJam, "jamIntensityCurrent");
+                        bool jamming = jamNow > 0.05f;
+                        _holoCmTxt.text  = jamming ? "ECM JAM" : "ECM RDY";
+                        _holoCmTxt.color = jamming ? ColAmber : ColCyan;
+                    }
+                    else
+                    {
+                        int flCur = 0;
+                        if (_flareEjectors != null)
+                            for (int i = 0; i < _flareEjectors.Length; i++)
+                                if (_flareEjectors[i] != null) flCur += _flareEjectors[i].GetAmmo();
+                        _holoCmTxt.text  = $"FLR {flCur:D2}";
+                        _holoCmTxt.color = flCur == 0 ? ColRed : (flCur <= 12 ? ColAmber : ColEmerald);
+                    }
                 }
 
                 if (_holoBotL != null)

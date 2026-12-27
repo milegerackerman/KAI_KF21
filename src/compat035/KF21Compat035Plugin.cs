@@ -311,15 +311,19 @@ namespace KF21Compat035
                     Log.LogInfo("Successfully patched KF21_Boramae Flagship prefab (6x 4K liveries, Belly x4, 1400L DropTank, F414 Iris, 9G Aero) for Nuclear Option 0.35!");
                 }
 
-                // Always keep optional 3rd-party weapon packs (AryxWeaponsPack + ErogeWeaponPack) synced onto KF-21 prefab
+                // Always keep optional 3rd-party weapon packs (AryxWeaponsPack + ErogeWeaponPack) & isolated belly mounts synced onto KF-21 prefab
                 if (kfDef.unitPrefab != null)
+                {
+                    EnsureIsolatedBellyMounts(kfDef.unitPrefab.GetComponentInChildren<WeaponManager>(true), logOnce: false);
                     EnsureThirdPartyWeaponPackMounts(enc, kfDef.unitPrefab, logSummary: true);
+                }
 
                 if (liveInstance != null && liveInstance.definition == kfDef && krDef.unitPrefab != null)
                 {
                     bool needsPatch = GetField<AudioSource>(liveInstance, "distantAudio") == null;
                     if (needsPatch)
                         PatchAircraftObject(liveInstance.gameObject, krDef.unitPrefab, isPrefab: false);
+                    EnsureIsolatedBellyMounts(liveInstance.weaponManager ?? liveInstance.GetComponentInChildren<WeaponManager>(true), logOnce: false);
                     EnsureThirdPartyWeaponPackMounts(enc, liveInstance.gameObject, logSummary: false);
                 }
             }
@@ -864,6 +868,10 @@ namespace KF21Compat035
                 foreach (var hs in wm.hardpointSets)
                 {
                     if (hs == null || hs.hardpoints == null) continue;
+                    hs.SymmetryWithPrev = false;
+                    hs.SymmetryName = string.Empty;
+                    if (hs.precludingHardpointSets != null && hs.precludingHardpointSets.Count > 0)
+                        hs.precludingHardpointSets.Clear();
                     foreach (var hp in hs.hardpoints)
                     {
                         if (hp == null) continue;
@@ -887,6 +895,7 @@ namespace KF21Compat035
                 }
                 if (isPrefab)
                     Log.LogInfo($"[KF21Hardpoints] Verified {wm.hardpointSets.Length} sets, {hpIdx} hardpoints (repaired {fixedParts} UnitPart links).");
+                EnsureIsolatedBellyMounts(wm, isPrefab);
             }
 
             // 6b. Lock KF21_CockpitViewPoint onto root Aircraft transform while intact!
@@ -1036,6 +1045,160 @@ namespace KF21Compat035
             }
         }
 
+        // =====================================================================
+        // PRIVATE ISOLATED CONFORMAL BELLY MOUNTS (100% immune to other aircraft
+        // mods mutating shared vanilla AAM*_single_internal into x2 twin racks!)
+        // =====================================================================
+        private static readonly Dictionary<string, WeaponMount> _kf21BellyMounts =
+            new Dictionary<string, WeaponMount>(StringComparer.OrdinalIgnoreCase);
+
+        private static WeaponMount GetOrCreatePrivateBellyMount(string privateKey, string cleanName, params string[] sourceKeys)
+        {
+            if (_kf21BellyMounts.TryGetValue(privateKey, out var cached) && cached != null)
+                return cached;
+
+            var enc = Encyclopedia.i;
+            WeaponMount src = null;
+            // Prefer untouched external single-missile mounts (AAM*_single) over shared AAM*_single_internal
+            // because other aircraft mods frequently mutate AAM*_single_internal in-place into x2 twin racks!
+            for (int i = 0; i < sourceKeys.Length; i++)
+            {
+                WeaponMount cand = null;
+                if (Encyclopedia.WeaponLookup != null)
+                    Encyclopedia.WeaponLookup.TryGetValue(sourceKeys[i], out cand);
+                if (cand == null && enc != null && enc.weaponMounts != null)
+                {
+                    for (int j = 0; j < enc.weaponMounts.Count; j++)
+                    {
+                        var m = enc.weaponMounts[j];
+                        if (m != null && string.Equals(m.jsonKey, sourceKeys[i], StringComparison.OrdinalIgnoreCase))
+                        { cand = m; break; }
+                    }
+                }
+                if (cand != null && cand.ammo == 1 && (cand.mountName == null || cand.mountName.IndexOf("x2", StringComparison.OrdinalIgnoreCase) < 0))
+                {
+                    src = cand;
+                    break;
+                }
+                if (src == null && cand != null) src = cand;
+            }
+            if (src == null) return null;
+
+            try
+            {
+                var mount = UnityEngine.Object.Instantiate(src);
+                mount.name = "KF21_" + privateKey;
+                UnityEngine.Object.DontDestroyOnLoad(mount);
+                mount.jsonKey = privateKey;
+                mount.mountName = cleanName;
+                mount.ammo = 1;
+                mount.emptyMass = 0f;
+                mount.emptyDrag = 0f;
+                mount.emptyRCS = 0f;
+
+                if (src.prefab != null)
+                {
+                    var holder = new GameObject("KF21_BellyHolder_" + privateKey);
+                    holder.SetActive(false);
+                    UnityEngine.Object.DontDestroyOnLoad(holder);
+                    var pref = UnityEngine.Object.Instantiate(src.prefab, holder.transform);
+                    pref.name = "KF21_Prefab_" + privateKey;
+
+                    // Guarantee strictly 1 centered missile & strip any external pylon/rail mesh outside MountedMissile
+                    var mms = pref.GetComponentsInChildren<MountedMissile>(true);
+                    if (mms != null && mms.Length > 0)
+                    {
+                        for (int k = 1; k < mms.Length; k++)
+                            if (mms[k] != null) UnityEngine.Object.DestroyImmediate(mms[k].gameObject);
+                        if (mms.Length > 1 && mms[0] != null)
+                        {
+                            var lp = mms[0].transform.localPosition;
+                            mms[0].transform.localPosition = new Vector3(0f, lp.y, lp.z);
+                        }
+                        foreach (var mr in pref.GetComponentsInChildren<MeshRenderer>(true))
+                            if (mr != null && mr.GetComponentInParent<MountedMissile>() == null)
+                                mr.enabled = false;
+                    }
+                    mount.prefab = pref;
+                }
+
+                if (enc != null && enc.weaponMounts != null && !enc.weaponMounts.Contains(mount))
+                    enc.weaponMounts.Add(mount);
+                if (Encyclopedia.WeaponLookup != null && !Encyclopedia.WeaponLookup.ContainsKey(mount.jsonKey))
+                    Encyclopedia.WeaponLookup[mount.jsonKey] = mount;
+                if (enc != null && enc.IndexLookup != null)
+                {
+                    var netDef = (INetworkDefinition)mount;
+                    if (!netDef.LookupIndex.HasValue)
+                    {
+                        netDef.LookupIndex = enc.IndexLookup.Count;
+                        enc.IndexLookup.Add(netDef);
+                    }
+                }
+
+                _kf21BellyMounts[privateKey] = mount;
+                return mount;
+            }
+            catch (Exception ex)
+            {
+                Log.LogWarning($"[KF21Belly] Failed to isolate {privateKey}: {ex.Message}");
+                return src;
+            }
+        }
+
+        private static bool IsHijackedOrMultiBellyOption(WeaponMount m)
+        {
+            if (m == null) return false;
+            string jk = m.jsonKey ?? "";
+            string mn = m.mountName ?? "";
+            // Strip shared vanilla AAM*_single_internal (replaced by our private kf21_belly_* clones!)
+            if (string.Equals(jk, "AAM2_single_internal", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(jk, "AAM4_single_internal", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(jk, "AAM3_single_internal", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(jk, "AAM1_single_internal", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (m.ammo > 1) return true;
+            if (mn.IndexOf("x2", StringComparison.OrdinalIgnoreCase) >= 0
+                || mn.IndexOf("x3", StringComparison.OrdinalIgnoreCase) >= 0
+                || mn.IndexOf("x4", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            return false;
+        }
+
+        private static void EnsureIsolatedBellyMounts(WeaponManager wm, bool logOnce)
+        {
+            if (wm == null || wm.hardpointSets == null || wm.hardpointSets.Length < 2) return;
+            var sBelly = wm.hardpointSets[1];
+            if (sBelly == null || sBelly.weaponOptions == null) return;
+
+            var bAam2 = GetOrCreatePrivateBellyMount("kf21_belly_aam2", "AAM-29 Scythe",   "AAM2_single", "AAM2_single_internal");
+            var bAam4 = GetOrCreatePrivateBellyMount("kf21_belly_aam4", "AAM-36 Scimitar", "AAM4_single", "AAM4_single_internal");
+            var bAam3 = GetOrCreatePrivateBellyMount("kf21_belly_aam3", "IRM-S2",          "AAM3_single", "AAM3_single_internal");
+            var bAam1 = GetOrCreatePrivateBellyMount("kf21_belly_aam1", "MMR-S3",          "AAM1_single", "AAM1_single_internal");
+
+            // Preserve any valid slim single 3rd-party AAMs (Aryx/Eroge) while purging hijacked vanilla internal/x2 mounts!
+            var keptExtras = new List<WeaponMount>();
+            for (int i = 0; i < sBelly.weaponOptions.Count; i++)
+            {
+                var opt = sBelly.weaponOptions[i];
+                if (opt == null || IsHijackedOrMultiBellyOption(opt)) continue;
+                if (opt == bAam2 || opt == bAam4 || opt == bAam3 || opt == bAam1) continue;
+                if (!keptExtras.Contains(opt)) keptExtras.Add(opt);
+            }
+
+            sBelly.weaponOptions.Clear();
+            sBelly.weaponOptions.Add(null); // Empty option
+            if (bAam2 != null) sBelly.weaponOptions.Add(bAam2);
+            if (bAam4 != null) sBelly.weaponOptions.Add(bAam4);
+            if (bAam3 != null) sBelly.weaponOptions.Add(bAam3);
+            if (bAam1 != null) sBelly.weaponOptions.Add(bAam1);
+            for (int i = 0; i < keptExtras.Count; i++)
+                AddMountOptionUnique(sBelly.weaponOptions, keptExtras[i]);
+
+            if (logOnce)
+                Log.LogInfo($"[KF21Belly] Isolated {sBelly.weaponOptions.Count - 1} private single-missile belly mounts (immune to other mods mutating AAM*_single_internal).");
+        }
+
         private static void PatchParameters(AircraftParameters kfParams, AircraftParameters krParams, GameObject kfPrefab)
         {
             if (kfParams == null || krParams == null || kfPrefab == null) return;
@@ -1066,7 +1229,8 @@ namespace KF21Compat035
                 s0.weaponOptions.Clear();
                 s0.weaponOptions.Add(gun);
             }
-            var bellyAam = PickOption(s1, "AAM2", "AAM4", "AAM3", "AAM1");
+            EnsureIsolatedBellyMounts(wm, logOnce: false);
+            var bellyAam = PickOption(s1, "kf21_belly_aam2", "AAM2", "AAM4", "AAM3", "AAM1");
             var dropTank = PickOption(s2, "kf21_droptank_1400l");
             var rootAam  = PickOption(s2, "AAM2", "AAM4", "AAM3", "AAM1");
             var midInAam = PickOption(s3, "AAM2", "AAM4", "AAM3", "AAM1");
@@ -2052,7 +2216,7 @@ namespace KF21Compat035
                     ? Mathf.Lerp(36.0f, 11.0f, Mathf.InverseLerp(8.0f, 22.0f, spd))
                     : Mathf.Lerp(11.0f, 3.5f,  Mathf.InverseLerp(22.0f, 65.0f, spd));
                 SetField(__instance, "steeringLock", targetLock);
-                SetField(__instance, "steeringSpeed", 36.0f);
+                SetField(__instance, "steeringSpeed", 75.0f);
             }
 
             // 1b. HIGH-ALTITUDE (>10,000m) PHYSX G-SPIKE PILOT INSTANT-DEATH PROTECTION:
@@ -2123,6 +2287,8 @@ namespace KF21Compat035
                 public bool Initialized;
                 public bool WasAssistOn = true;
                 public bool OnRunway;
+                public bool HasRunwayTrack;
+                public float RunwayTrackHdg;
                 public Vector3 PrevVelW;
                 public float MeasNz = 1.0f;
                 public float CmdNz = 1.0f;
@@ -2313,9 +2479,23 @@ namespace KF21Compat035
                         // Active wings-level ground roll stabilization keeps BOTH main wheels planted flat during rudder turns!
                         float bankRight = -aircraft.transform.right.y; // > 0 when right wing is lower (banked right)
                         float gndRoll = stickRoll * 0.45f - bankRight * 1.35f - rollRateRight * 0.45f;
-                        // Speed-attenuated runway yaw prevents canted V-tails + split-drag flaps from tipping the aircraft!
-                        float yawGain = Mathf.Lerp(0.85f, 0.22f, Mathf.InverseLerp(12.0f, 65.0f, airSpd));
-                        float gndYaw = rawYaw * yawGain - yawRateRight * 0.45f;
+                        // Runway Centerline Track Hold: eliminates left/right drift from gun offset, crosswind & carrier deck heave!
+                        // Hands-off rudder (>3.5 m/s) locks straight runway heading; touching rudder immediately releases & tracks new heading!
+                        float curHdg = Mathf.Repeat(aircraft.transform.eulerAngles.y, 360f);
+                        float yawGain = Mathf.Lerp(0.85f, 0.28f, Mathf.InverseLerp(12.0f, 65.0f, airSpd));
+                        float gndYaw;
+                        if (airSpd < 3.5f || Mathf.Abs(rawYaw) >= 0.03f)
+                        {
+                            st.RunwayTrackHdg = curHdg;
+                            st.HasRunwayTrack = true;
+                            gndYaw = rawYaw * yawGain - yawRateRight * 0.55f;
+                        }
+                        else
+                        {
+                            if (!st.HasRunwayTrack) { st.RunwayTrackHdg = curHdg; st.HasRunwayTrack = true; }
+                            float hdgErrDeg = Mathf.DeltaAngle(curHdg, st.RunwayTrackHdg); // >0 = need right yaw
+                            gndYaw = Mathf.Clamp(hdgErrDeg * 0.095f - yawRateRight * 0.90f, -0.48f, 0.48f);
+                        }
                         inputs.pitch = Mathf.Clamp(-rotCmd, -1f, 1f);
                         inputs.roll  = Mathf.Clamp(gndRoll, -1f, 1f);
                         inputs.yaw   = Mathf.Clamp(gndYaw, -1f, 1f);
@@ -2327,6 +2507,7 @@ namespace KF21Compat035
                         SetField(__instance, "targetPitchAngVel", -stickPull * 0.45f);
                         return false;
                     }
+                    st.HasRunwayTrack = false;
 
                     // --- MODE 1: FLIGHT ASSIST OFF -> POST-STALL / COBRA / HIGH-AoA AEROBATICS! ---
                     if (!stabilityAssist)
@@ -4988,6 +5169,23 @@ namespace KF21Compat035
         {
             if (part == null) return;
             HandlePartDetached(part);
+            string pn = part.gameObject != null ? part.gameObject.name : "";
+            // Plan A (Authentic Vanilla Wreckage): NEVER vanish the cockpit pod or core fuselage hull on destruction!
+            // Keep the charred cockpit tub, seat & pilot physically tumbling together; only darken screens & scorch exterior skin!
+            if (string.Equals(pn, "cockpit", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(pn, "fuselage_F", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(pn, "fuselage_R", StringComparison.OrdinalIgnoreCase))
+            {
+                SyncPartHitPoints(part, 0f);
+                foreach (var mr in part.GetComponentsInChildren<MeshRenderer>(true))
+                {
+                    if (mr == null) continue;
+                    string mn = mr.gameObject.name;
+                    if (mn == "Cockpit_LAD_FullScreen" || mn == "Cockpit_ISFD_Screen" || mn == "Cockpit_HUD_Holo")
+                        mr.enabled = false;
+                }
+                return;
+            }
             foreach (var mr in part.GetComponentsInChildren<MeshRenderer>(true))
                 if (mr != null) mr.enabled = false;
         }
