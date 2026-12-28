@@ -2,7 +2,7 @@
 
 [![Game](https://img.shields.io/badge/Nuclear%20Option-0.35.4%20(Unity%206)-0b6bcb)](#installation--安装说明)
 [![Blueprinter](https://img.shields.io/badge/Blueprinter-2.2.1-2ea44f)](#installation--安装说明)
-[![Release](https://img.shields.io/badge/Release-KF21__1.4.2-orange)](https://github.com/milegerackerman/KAI_KF21/releases)
+[![Release](https://img.shields.io/badge/Release-KF21__1.4.3-orange)](https://github.com/milegerackerman/KAI_KF21/releases)
 
 Playable **KAI KF-21 Boramae (Block 1)** 4.5-generation twin-engine stealth multirole fighter mod for **Nuclear Option 0.35**, featuring a 34-part physical breakup airframe with 3D internal structure, a master-grade DCS MIL-STD-1787 3D cockpit with a B-Scope panoramic LAD touchscreen & self-contained holographic HUD + HMD, canopy fracture & loss-of-control cockpit FX, 6× 4K PBR liveries, custom digital C* FLCS, carrier operations, and soft-dependency support for 3rd-party weapon packs.
 
@@ -60,7 +60,7 @@ Playable **KAI KF-21 Boramae (Block 1)** 4.5-generation twin-engine stealth mult
 4. *(Optional / 可选)* `ErogeWeaponPack` & `AryxWeaponsPack` — automatically detected and aligned if installed; not required.
 
 ### Install Steps / 安装步骤
-1. Download **`KAI_KF21_1.4.2.zip`** from the [Releases](https://github.com/milegerackerman/KAI_KF21/releases) page.
+1. Download **`KAI_KF21_1.4.3.zip`** from the [Releases](https://github.com/milegerackerman/KAI_KF21/releases) page.
 2. Extract both files into your game's `BepInEx\plugins\` folder:
    ```text
    <Nuclear Option>\BepInEx\plugins\

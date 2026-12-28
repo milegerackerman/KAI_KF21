@@ -767,9 +767,20 @@ namespace KF21Compat035
                     if (oldStream > 0.01f && oldStream < 0.95f)
                         SetField(ap, "streamlining", Mathf.Clamp(oldStream * 1.06f, 0.1f, 0.95f));
 
-                    // Realistic vanilla-matched structural strength (1.35x breakForce/breakTorque, 45k floor = 450kN PhysX,
-                    // solverIterations=16): our 10G Digital FLCS prevents false snap-G spikes in clean flight, while
-                    // AAM/SAM missile blasts & cannon bursts shatter and rip off wings/tails/fuselage identically to vanilla!
+                    // Dual-regime structural strength:
+                    //   - INTACT (100 HP): strong enough for 6+ tons of heavy wing ordnance (BrahMos/KH-38/GBU-31)
+                    //     under 10G maneuvers & carrier launches (2.8x / >=2.6 MN PhysX on wing/carry-through joints)!
+                    //   - COMBAT DAMAGED (<92 HP): OnUnitPartApplyDamage immediately clamps live joints to authentic
+                    //     vanilla combat breakup strength (480 kN * hpFrac^2), so missiles still shatter wings cleanly!
+                    bool isHeavyCarryPart = (apName == "wing1_L" || apName == "wing1_R"
+                        || apName == "wing2_L" || apName == "wing2_R"
+                        || apName == "wingtip_L" || apName == "wingtip_R"
+                        || apName == "gearbay_L" || apName == "gearbay_R"
+                        || apName == "wingRoot_L" || apName == "wingRoot_R"
+                        || apName == "fuselage_F" || apName == "fuselage_R"
+                        || apName == "engine_L" || apName == "engine_R");
+                    float jMult = isHeavyCarryPart ? 3.2f : 1.8f;
+                    float jFloor = isHeavyCarryPart ? 260000f : 80000f;
                     var joints = GetField<PartJoint[]>(ap, "joints");
                     if (joints != null)
                     {
@@ -779,8 +790,8 @@ namespace KF21Compat035
                             if (pj == null) continue;
                             float bf = GetField<float>(pj, "breakForce");
                             float bt = GetField<float>(pj, "breakTorque");
-                            if (bf > 10f) SetField(pj, "breakForce", Mathf.Max(bf * 1.35f, 45000f));
-                            if (bt > 10f) SetField(pj, "breakTorque", Mathf.Max(bt * 1.35f, 45000f));
+                            if (bf > 10f) SetField(pj, "breakForce", Mathf.Max(bf * jMult, jFloor));
+                            if (bt > 10f) SetField(pj, "breakTorque", Mathf.Max(bt * jMult, jFloor));
                             int si = GetField<int>(pj, "solverIterations");
                             if (si > 0 && si < 16) SetField(pj, "solverIterations", 16);
                             joints[ji] = (PartJoint)pj;
@@ -788,7 +799,7 @@ namespace KF21Compat035
                         }
                     }
                 }
-                Log.LogInfo($"[KF21Aero] Tuned {tunedParts} AeroParts & vanilla-balanced {reinforcedJoints} PartJoints (1.35x / >=450kN PhysX, solverIter=16) for 10G flight + authentic missile breakup.");
+                Log.LogInfo($"[KF21Aero] Tuned {tunedParts} AeroParts & dual-regime {reinforcedJoints} PartJoints (wing >=2.6MN intact / vanilla combat breakup on hit, solverIter=16).");
             }
             else
             {
@@ -1104,7 +1115,8 @@ namespace KF21Compat035
                     var pref = UnityEngine.Object.Instantiate(src.prefab, holder.transform);
                     pref.name = "KF21_Prefab_" + privateKey;
 
-                    // Guarantee strictly 1 centered missile & strip any external pylon/rail mesh outside MountedMissile
+                    // Guarantee strictly 1 centered missile & strip ONLY external pylon/rail meshes!
+                    // CRITICAL: holder is inactive (SetActive(false)), so GetComponentInParent MUST pass includeInactive=true!
                     var mms = pref.GetComponentsInChildren<MountedMissile>(true);
                     if (mms != null && mms.Length > 0)
                     {
@@ -1115,9 +1127,23 @@ namespace KF21Compat035
                             var lp = mms[0].transform.localPosition;
                             mms[0].transform.localPosition = new Vector3(0f, lp.y, lp.z);
                         }
-                        foreach (var mr in pref.GetComponentsInChildren<MeshRenderer>(true))
-                            if (mr != null && mr.GetComponentInParent<MountedMissile>() == null)
-                                mr.enabled = false;
+                        var allMrs = pref.GetComponentsInChildren<MeshRenderer>(true);
+                        bool hasMissileMr = false;
+                        for (int k = 0; k < allMrs.Length; k++)
+                        {
+                            if (allMrs[k] != null && allMrs[k].GetComponentInParent<MountedMissile>(true) != null)
+                            { hasMissileMr = true; break; }
+                        }
+                        if (hasMissileMr)
+                        {
+                            for (int k = 0; k < allMrs.Length; k++)
+                            {
+                                var mr = allMrs[k];
+                                if (mr == null) continue;
+                                if (mr.GetComponentInParent<MountedMissile>(true) == null)
+                                    mr.enabled = false;
+                            }
+                        }
                     }
                     mount.prefab = pref;
                 }
@@ -2246,8 +2272,8 @@ namespace KF21Compat035
                 if (ac == null || ac.definition == null || ac.definition.jsonKey != AircraftKey) return;
                 ac.GetComponent<KF21DamageModelSync>()?.SyncPartHitPoints(__instance, __instance.hitPoints);
 
-                // Weaken live PhysX joints proportionally as a part takes missile/cannon damage so
-                // damaged wings, tails & engines realistically snap off under blast or high-G airloads!
+                // Weaken live PhysX joints to authentic vanilla combat breakup ceiling as soon as a part
+                // takes real missile/cannon damage (<92 HP), while keeping undamaged 100 HP heavy-load wings rock-solid!
                 if (__instance is AeroPart ap && __instance.hitPoints < 92f)
                 {
                     var joints = GetField<PartJoint[]>(ap, "joints");
@@ -2255,16 +2281,15 @@ namespace KF21Compat035
                     {
                         float hpFrac = Mathf.Clamp(__instance.hitPoints / 100f, 0.04f, 1.0f);
                         float mult = hpFrac * hpFrac; // quadratic structural weakening under battle damage
+                        float combatCap = 480000f * mult; // ~235kN @70HP, 120kN @50HP, 43kN @30HP -> crisp missile breakup!
                         for (int ji = 0; ji < joints.Length; ji++)
                         {
                             object pj = joints[ji];
                             if (pj == null) continue;
                             var uj = GetField<Joint>(pj, "joint");
                             if (uj == null) continue;
-                            float bf = GetField<float>(pj, "breakForce");
-                            float bt = GetField<float>(pj, "breakTorque");
-                            if (bf > 10f) uj.breakForce  = Mathf.Min(uj.breakForce,  bf * 10f * mult);
-                            if (bt > 10f) uj.breakTorque = Mathf.Min(uj.breakTorque, bt * 10f * mult);
+                            uj.breakForce  = Mathf.Min(uj.breakForce,  combatCap);
+                            uj.breakTorque = Mathf.Min(uj.breakTorque, combatCap);
                         }
                     }
                 }
@@ -5746,6 +5771,33 @@ namespace KF21Compat035
                 }
                 KF21Compat035Plugin.SetField(g, "springRate", br.baseSpring * scale);
                 KF21Compat035Plugin.SetField(g, "dampingRate", br.baseDamp * dampScale);
+            }
+
+            // Also reinforce undamaged wing/carry-through PhysX joints proportionally to heavy ordnance mass
+            // so hanging 4-6 tons of BrahMos/KH-38/GBU-31 NEVER snaps an intact wing on spawn or during 10G maneuvers!
+            if (_aircraft.partLookup != null && scale > 1.05f)
+            {
+                float wingBoost = Mathf.Clamp(scale * 1.15f, 1.0f, 1.95f);
+                for (int i = 0; i < _aircraft.partLookup.Count; i++)
+                {
+                    var ap = _aircraft.partLookup[i] as AeroPart;
+                    if (ap == null || ap.hitPoints < 95f || ap.IsDetached()) continue;
+                    string pn = ap.gameObject.name;
+                    if (pn != "wing1_L" && pn != "wing1_R" && pn != "wing2_L" && pn != "wing2_R"
+                        && pn != "wingtip_L" && pn != "wingtip_R" && pn != "gearbay_L" && pn != "gearbay_R"
+                        && pn != "wingRoot_L" && pn != "wingRoot_R")
+                        continue;
+                    var joints = KF21Compat035Plugin.GetField<PartJoint[]>(ap, "joints");
+                    if (joints == null) continue;
+                    for (int ji = 0; ji < joints.Length; ji++)
+                    {
+                        var uj = KF21Compat035Plugin.GetField<Joint>(joints[ji], "joint");
+                        if (uj == null) continue;
+                        float minHeavy = 2600000f * wingBoost;
+                        if (uj.breakForce  < minHeavy) uj.breakForce  = minHeavy;
+                        if (uj.breakTorque < minHeavy) uj.breakTorque = minHeavy;
+                    }
+                }
             }
         }
     }

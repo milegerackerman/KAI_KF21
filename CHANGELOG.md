@@ -1,5 +1,9 @@
 # Changelog — KAI KF-21 Boramae Mod
 
+## KF21_1.4.3 (2026-12-28) — Conformal Belly Missile Visibility & Heavy-Ordnance Dual-Regime Wing Strength Hotfix
+- **Fixed Invisible Missiles in Conformal Belly Bay**: Passed `includeInactive: true` to `GetComponentInParent<MountedMissile>(true)` inside `GetOrCreatePrivateBellyMount()` (with missile-renderer safety guard), fixing the inactive-holder bug that disabled missile body `MeshRenderer`s on the 4 isolated private belly mounts.
+- **Fixed Wings Snapping Under Heavy Ordnance**: Implemented dual-regime structural joint strength — intact (`HP >= 95`) wing/carry-through joints hold `>= 2.6 MN` (plus dynamic heavy-ordnance scaling up to `~5 MN` in `KF21GearLoadCompensator` so 4–6 ton BrahMos / KH-38 / heavy-bomb loads never snap intact wings on spawn, carrier launch, or 10G pulls), while combat-damaged parts (`HP < 92`) immediately drop to authentic vanilla breakup ceilings (`480 kN × (HP/100)²`) so missiles still shatter wings cleanly.
+
 ## KF21_1.4.2 (2026-12-27) — Destroyed Cockpit Wreckage, Active-Only HUD Countermeasure, Runway Track Hold & Private Belly Mount Isolation
 - **Destroyed Cockpit Wreckage Retained (Plan A)**: Fixed `KF21DamageModelSync.OnNativePartFragmented()` hiding the entire cockpit pod and seat when destroyed; charred cockpit hull (`_HitPoints = 0`), seat, and pilot now stay visible and tumble together realistically (only displays go dark).
 - **Active-Only HUD Countermeasure Display**: HUD glass now reads `countermeasureManager.GetActiveCountermeasure()` directly, showing ONLY `FLR xx` when flares are selected or ONLY `ECM RDY / ECM JAM` when the radar jammer is selected.
